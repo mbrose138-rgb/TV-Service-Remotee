@@ -8,6 +8,7 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
 import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
@@ -28,6 +29,16 @@ class MainActivity : Activity() {
     @Volatile
     private var busy = false
     private var gapMs = DEFAULT_GAP_MS
+    private var framesPerPress = DEFAULT_FRAMES
+
+    @Volatile
+    private var holding = false
+
+    /** Keys that keep repeating while held, like on a real remote. */
+    private val repeatKeys = setOf(
+        SamsungKeys.UP, SamsungKeys.DOWN, SamsungKeys.LEFT, SamsungKeys.RIGHT,
+        SamsungKeys.VOL_UP, SamsungKeys.VOL_DOWN, SamsungKeys.CH_UP, SamsungKeys.CH_DOWN
+    )
 
     private val noIrMessage =
         "This phone has no IR blaster, so it can't send TV remote signals. " +
@@ -36,7 +47,9 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ir = IrSender(this)
-        gapMs = getPreferences(Context.MODE_PRIVATE).getInt(PREF_GAP, DEFAULT_GAP_MS)
+        val prefs = getPreferences(Context.MODE_PRIVATE)
+        gapMs = prefs.getInt(PREF_GAP, DEFAULT_GAP_MS)
+        framesPerPress = prefs.getInt(PREF_FRAMES, DEFAULT_FRAMES).coerceIn(1, IrSender.MAX_FRAMES)
 
         val scroll = ScrollView(this)
         scroll.setBackgroundColor(Color.WHITE)
@@ -98,6 +111,26 @@ class MainActivity : Activity() {
         root.addView(seek, fullWidth(dp(4)))
         addText("If the TV turns on normally instead of opening the menu, make the gap shorter.", 13f, color = "#5F6368", top = dp(2))
 
+        val framesLabel = addText(framesText(), 14f, color = "#202124", top = dp(16))
+        val framesSeek = SeekBar(this).apply {
+            max = IrSender.MAX_FRAMES - 1
+            progress = framesPerPress - 1
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
+                    framesPerPress = p + 1
+                    framesLabel.text = framesText()
+                }
+
+                override fun onStartTrackingTouch(s: SeekBar?) {}
+
+                override fun onStopTrackingTouch(s: SeekBar?) {
+                    getPreferences(Context.MODE_PRIVATE).edit().putInt(PREF_FRAMES, framesPerPress).apply()
+                }
+            })
+        }
+        root.addView(framesSeek, fullWidth(dp(4)))
+        addText("A real Samsung remote sends each code at least twice. Hold the arrows, volume or channel keys to repeat.", 13f, color = "#5F6368", top = dp(2))
+
         // ---- Full remote ----
         addSection("Remote")
         addRow(SamsungKeys.POWER, SamsungKeys.SOURCE, SamsungKeys.MUTE)
@@ -112,11 +145,12 @@ class MainActivity : Activity() {
         addRow(SamsungKeys.K7, SamsungKeys.K8, SamsungKeys.K9)
         addRow(null, SamsungKeys.K0, null)
 
-        val footer = addText("RoseStudios · v1.0", 12f, color = "#9AA0A6", top = dp(20))
+        val footer = addText("RoseStudios · v1.1", 12f, color = "#9AA0A6", top = dp(20))
         footer.gravity = Gravity.CENTER_HORIZONTAL
     }
 
     override fun onDestroy() {
+        holding = false
         worker.shutdownNow()
         super.onDestroy()
     }
@@ -130,7 +164,7 @@ class MainActivity : Activity() {
             return
         }
         worker.execute {
-            val ok = ir.send(key.code)
+            val ok = ir.send(key.code, framesPerPress)
             runOnUiThread {
                 status.text = if (ok) "Sent ${key.label}" else "Couldn't send ${key.label}."
             }
@@ -146,12 +180,13 @@ class MainActivity : Activity() {
         busy = true
         setButtonsEnabled(false)
         val gap = gapMs.toLong()
+        val frames = framesPerPress
         worker.execute {
             var failed: Key? = null
             try {
                 for ((i, k) in keys.withIndex()) {
                     runOnUiThread { status.text = "$title\nSending ${k.label} (${i + 1} of ${keys.size})…" }
-                    if (!ir.send(k.code)) {
+                    if (!ir.send(k.code, frames)) {
                         failed = k
                         break
                     }
@@ -173,6 +208,41 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Press-and-hold: one normal press, then a frame every 108 ms until released. */
+    private fun startHold(key: Key) {
+        if (busy) return
+        if (!ir.available) {
+            status.text = noIrMessage
+            return
+        }
+        holding = true
+        val frames = framesPerPress
+        val holdGapMs = (IrSender.frameGapUs(IrSender.ADDRESS, key.code) / 1000).toLong()
+        worker.execute {
+            try {
+                val ok = ir.send(key.code, frames)
+                runOnUiThread { status.text = if (ok) "Sent ${key.label}" else "Couldn't send ${key.label}." }
+                if (!ok) return@execute
+                Thread.sleep(HOLD_DELAY_MS)
+                var count = 0
+                while (holding) {
+                    if (!ir.send(key.code, 1)) break
+                    count++
+                    Thread.sleep(holdGapMs)
+                }
+                if (count > 0) {
+                    runOnUiThread { status.text = "Held ${key.label}" }
+                }
+            } catch (e: InterruptedException) {
+                // activity closing
+            }
+        }
+    }
+
+    private fun stopHold() {
+        holding = false
+    }
+
     private fun setButtonsEnabled(enabled: Boolean) {
         for (b in allButtons) {
             b.isEnabled = enabled
@@ -183,6 +253,9 @@ class MainActivity : Activity() {
     // ---------- UI helpers ----------
 
     private fun gapText() = "Gap between key presses: $gapMs ms"
+
+    private fun framesText() =
+        "Signal repeats per press: $framesPerPress" + if (framesPerPress == DEFAULT_FRAMES) " (like a real Samsung remote)" else ""
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density + 0.5f).toInt()
 
@@ -251,9 +324,32 @@ class MainActivity : Activity() {
                         background = rounded("#F1F3F4")
                         setTextColor(Color.parseColor("#202124"))
                     }
-                    setOnClickListener { v ->
-                        v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                        sendOne(k)
+                    if (k in repeatKeys) {
+                        setOnTouchListener { v, ev ->
+                            when (ev.actionMasked) {
+                                MotionEvent.ACTION_DOWN -> {
+                                    if (v.isEnabled) {
+                                        v.isPressed = true
+                                        v.alpha = 0.7f
+                                        v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                                        startHold(k)
+                                    }
+                                    true
+                                }
+                                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                                    v.isPressed = false
+                                    if (v.isEnabled) v.alpha = 1f
+                                    stopHold()
+                                    true
+                                }
+                                else -> true
+                            }
+                        }
+                    } else {
+                        setOnClickListener { v ->
+                            v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                            sendOne(k)
+                        }
                     }
                 }.also { allButtons.add(it) }
             }
@@ -270,5 +366,8 @@ class MainActivity : Activity() {
         private const val DEFAULT_GAP_MS = 400
         private const val MIN_GAP_MS = 150
         private const val MAX_GAP_MS = 1500
+        private const val PREF_FRAMES = "frames_per_press"
+        private const val DEFAULT_FRAMES = 2
+        private const val HOLD_DELAY_MS = 400L
     }
 }
