@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- blue circle -->
+    <path
+        android:fillColor="#1A73E8"
+        android:pathData="M2,24 A22,22 0 1,0 46,24 A22,22 0 1,0 2,24 Z" />
+    <!-- remote body -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M18,9 H30 A3,3 0 0,1 33,12 V36 A3,3 0 0,1 30,39 H18 A3,3 0 0,1 15,36 V12 A3,3 0 0,1 18,9 Z" />
+    <!-- IR window -->
+    <path
+        android:fillColor="#D93025"
+        android:pathData="M21,12 H27 V14 H21 Z" />
+    <!-- buttons -->
+    <path
+        android:fillColor="#1A73E8"
+        android:pathData="M21,20 A3,3 0 1,0 27,20 A3,3 0 1,0 21,20 Z" />
+    <path
+        android:fillColor="#5F6368"
+        android:pathData="M19,28 A2,2 0 1,0 23,28 A2,2 0 1,0 19,28 Z M25,28 A2,2 0 1,0 29,28 A2,2 0 1,0 25,28 Z M19,34 A2,2 0 1,0 23,34 A2,2 0 1,0 19,34 Z M25,34 A2,2 0 1,0 29,34 A2,2 0 1,0 25,34 Z" />
+</vector>
